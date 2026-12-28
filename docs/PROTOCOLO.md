@@ -39,13 +39,13 @@ Payload máximo: 8 MiB. JSON sempre em UTF-8, campos em camelCase.
 
 | Tipo | Nome | Direção | Payload |
 |---|---|---|---|
-| 1 | Hello | celular → PC | JSON `{device, protocol, screenWidth, screenHeight}` |
-| 2 | Welcome | PC → celular | JSON `{server, protocol, width, height, fps, codec}` |
+| 1 | Hello | celular → PC | JSON `{device, protocol, screenWidth, screenHeight, mode}` |
+| 2 | Welcome | PC → celular | JSON `{server, protocol, width, height, fps, codec, mode}` |
 | 3 | VideoFrame | PC → celular | binário, ver abaixo |
 | 4 | HeadPose | celular → PC | JSON, ver abaixo |
 | 5 | Ping | qualquer | 8 bytes: timestamp ms (int64 LE) |
 | 6 | Pong | resposta | mesmo timestamp do Ping |
-| 7 | Control | qualquer | JSON `{action, value?}` — ex.: `{"action":"recenter"}` |
+| 7 | Control | qualquer | JSON `{action, value?}` — `recenter`, `mode` |
 | 8 | Bye | qualquer | vazio |
 
 ### VideoFrame (tipo 3)
@@ -57,7 +57,8 @@ Payload máximo: 8 MiB. JSON sempre em UTF-8, campos em camelCase.
 
 `codec` no Welcome é `"jpeg"` na v1. O PC envia no FPS configurado e
 **descarta quadro atrasado** em vez de enfileirar, para não acumular
-latência. O celular deve mostrar o quadro mais novo que tiver.
+latência. O celular deve mostrar o quadro mais novo que tiver — e
+também descartar na recepção/decodificação, nunca enfileirar.
 
 ### HeadPose (tipo 4)
 
@@ -78,6 +79,21 @@ latência. O celular deve mostrar o quadro mais novo que tiver.
 - O PC converte **diferenças** de yaw/pitch em movimento relativo do
   mouse. A primeira pose após conectar (ou após `recenter`) é a
   referência e não move o mouse.
+
+### Modos de exibição (`mode`)
+
+- `"flat"` — **Tela plana**: monitor gigante no VR para jogos sem
+  suporte 360° (ex. Death Stranding). O PC **ignora** a pose da cabeça
+  para o mouse; o celular mostra um painel confortável na frente.
+- `"immersive"` — **360° Imersivo**: jogos com visão 360° (ex.
+  Minecraft). A cabeça controla a câmera (mouse) e o celular mostra
+  uma tela bem mais larga e envolvente.
+
+O celular informa o modo no Hello, o PC confirma no Welcome e qualquer
+lado pode trocar sem desconectar com
+`{"action":"mode","value":"flat"}` (ou `"immersive"`); o outro lado
+aplica e recentraliza a referência da cabeça. Clientes antigos, sem o
+campo `mode`, são tratados como `"immersive"` (compatível com a v1).
 
 ### Heartbeat e reconexão
 
