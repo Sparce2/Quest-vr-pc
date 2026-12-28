@@ -80,5 +80,31 @@ Check("lixo nao e descoberta",
     Check("bytes somados", s.BytesSent == 3000);
 }
 
+// --- Modos Tela plana / 360 ---
+Check("modo flat valido", Protocol.ViewModes.IsValid("flat"));
+Check("modo immersive valido", Protocol.ViewModes.IsValid("immersive"));
+Check("modo invalido normaliza p/ immersive", Protocol.ViewModes.Normalize("xyz") == "immersive");
+{
+    var hello = new Protocol.Hello("QuestVR", Protocol.Version, 2400, 1080, Protocol.ViewModes.Flat);
+    var bytes = Protocol.EncodeJson(Protocol.MessageType.Hello, hello);
+    using var ms = new MemoryStream(bytes);
+    var msg = await Protocol.ReadMessageAsync(ms, CancellationToken.None);
+    var back = msg is null ? null : Protocol.DecodeJson<Protocol.Hello>(msg.Value.Payload);
+    Check("Hello com modo flat ida e volta", back == hello);
+    var control = new Protocol.Control("mode", Protocol.ViewModes.Immersive);
+    var cbytes = Protocol.EncodeJson(Protocol.MessageType.Control, control);
+    using var cms = new MemoryStream(cbytes);
+    var cmsg = await Protocol.ReadMessageAsync(cms, CancellationToken.None);
+    var cback = cmsg is null ? null : Protocol.DecodeJson<Protocol.Control>(cmsg.Value.Payload);
+    Check("Control mode ida e volta", cback == control);
+}
+{
+    var s = new StreamStats();
+    s.RecordFrame(125000, 0); s.RecordFrame(125000, 1000);
+    s.RecordDropped(); s.RecordDropped();
+    Check("bitrate Mb/s na janela", Math.Abs(s.MegabitsPerSecond(1000) - 1.0) < 1e-9);
+    Check("quadros descartados contados", s.FramesDropped == 2);
+}
+
 Console.WriteLine(failures == 0 ? "\nTODOS OS TESTES PASSARAM" : $"\n{failures} TESTE(S) FALHARAM");
 return failures == 0 ? 0 : 1;
