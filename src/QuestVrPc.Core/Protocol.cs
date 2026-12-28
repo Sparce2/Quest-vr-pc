@@ -28,8 +28,19 @@ public static class Protocol
         Bye = 8,        // qualquer lado (sem payload)
     }
 
-    public sealed record Hello(string Device, int Protocol, int ScreenWidth, int ScreenHeight);
-    public sealed record Welcome(string Server, int Protocol, int Width, int Height, int Fps, string Codec);
+    /// <summary>Modos de exibicao: tela plana (cinema) ou imersivo 360 (cabeca controla a camera).</summary>
+    public static class ViewModes
+    {
+        public const string Flat = "flat";
+        public const string Immersive = "immersive";
+        public static bool IsValid(string? mode) => mode is Flat or Immersive;
+        public static string Normalize(string? mode) => IsValid(mode) ? mode! : Immersive;
+    }
+
+    public sealed record Hello(string Device, int Protocol, int ScreenWidth, int ScreenHeight,
+                               string Mode = ViewModes.Immersive);
+    public sealed record Welcome(string Server, int Protocol, int Width, int Height, int Fps, string Codec,
+                                 string Mode = ViewModes.Immersive);
     public sealed record HeadPose(long Seq, long TimestampMs, double Qx, double Qy, double Qz, double Qw,
                                   double YawDeg, double PitchDeg, double RollDeg);
     public sealed record Control(string Action, string? Value = null);
