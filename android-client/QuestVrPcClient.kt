@@ -26,7 +26,11 @@ import java.nio.ByteOrder
 class QuestVrPcClient(
     private val onFrame: (Bitmap) -> Unit,
     private val onStatus: (String) -> Unit,
+    private val onMode: (String) -> Unit = {},
 ) {
+    /** "flat" (tela plana) ou "immersive" (360). Ver docs/PROTOCOLO.md. */
+    @Volatile var mode: String = "immersive"
+        private set
     companion object {
         const val PROTOCOL_VERSION = 1
         const val DEFAULT_TCP_PORT = 7777
@@ -103,6 +107,7 @@ class QuestVrPcClient(
                     .put("protocol", PROTOCOL_VERSION)
                     .put("screenWidth", 2400)
                     .put("screenHeight", 1080)
+                    .put("mode", mode)
                 sendJson(TYPE_HELLO, hello)
 
                 while (running) {
@@ -112,7 +117,23 @@ class QuestVrPcClient(
                     val payload = ByteArray(length)
                     input.readFully(payload)
                     when (type) {
-                        TYPE_WELCOME -> onStatus("Conectado ao PC. Bom jogo!")
+                        TYPE_WELCOME -> {
+                            runCatching { JSONObject(String(payload, Charsets.UTF_8)) }
+                                .getOrNull()?.optString("mode")
+                                ?.takeIf { it == "flat" || it == "immersive" }
+                                ?.let { mode = it; onMode(it) }
+                            onStatus("Conectado ao PC. Bom jogo!")
+                        }
+                        TYPE_CONTROL -> {
+                            val json = runCatching {
+                                JSONObject(String(payload, Charsets.UTF_8))
+                            }.getOrNull()
+                            if (json?.optString("action") == "mode") {
+                                json.optString("value")
+                                    .takeIf { it == "flat" || it == "immersive" }
+                                    ?.let { mode = it; onMode(it) }
+                            }
+                        }
                         TYPE_VIDEO -> decodeFrame(payload)?.let(onFrame)
                         TYPE_PING -> sendRaw(TYPE_PONG, payload)
                         TYPE_BYE -> break
@@ -139,6 +160,16 @@ class QuestVrPcClient(
             .put("pitchDeg", pitchDeg.toDouble())
             .put("rollDeg", rollDeg.toDouble())
         sendJson(TYPE_HEAD_POSE, json)
+    }
+
+    /** Troca Tela plana / 360 sem desconectar. */
+    fun sendMode(newMode: String) {
+        if (newMode != "flat" && newMode != "immersive") return
+        mode = newMode
+        if (connected) sendJson(
+            TYPE_CONTROL,
+            JSONObject().put("action", "mode").put("value", newMode)
+        )
     }
 
     fun sendRecenter() {
