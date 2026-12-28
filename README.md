@@ -16,32 +16,44 @@ Feito para o Adão, em pt-BR, sem custo e sem depender de programas pagos.
   olhar ao redor com a cabeça em jogos de primeira pessoa
 - ✅ Descoberta automática do PC na rede + conexão manual por IP
 - ✅ Qualidade, resolução, FPS e sensibilidade ajustáveis na tela
-- ✅ Centralizar a visão, estatísticas ao vivo (FPS, ping, MB enviados)
+- ✅ Centralizar a visão, estatísticas ao vivo (FPS, ping, Mb/s, descartados)
+- ✅ **Dois modos**: 🖥 Tela plana (monitor gigante, Death Stranding e
+  jogos sem 360°) e 🥽 360° Imersivo (cabeça gira a câmera, Minecraft)
+- ✅ Perfis rápidos de qualidade: Qualidade / Equilibrado / Desempenho
+- ✅ Interface no mesmo visual do QuestVR Android (cartões, azul/roxo)
 - ✅ Protocolo documentado e kit de cliente Android pronto para integrar
 - ✅ Testes automatizados do protocolo e da conversão cabeça → mouse
 
-## O que ainda depende da integração no Android
+## Modos de exibição
 
-O aplicativo Android **QuestVR** ainda precisa ligar o kit que está em
-[`android-client/`](android-client/) (conectar, desenhar o vídeo nos
-dois olhos, enviar a pose da cabeça). O código Kotlin está pronto e
-documentado; falta compilar e testar dentro do QuestVR. Até lá, o
-servidor de PC já fica aguardando conexão e mostra o status na tela.
+| Modo | Quando usar | Como fica |
+|---|---|---|
+| 🖥 **Tela plana** | Jogos sem suporte 360°, ex. Death Stranding | Monitor gigante e confortável na frente; a cabeça **não** gira a câmera do jogo |
+| 🥽 **360° Imersivo** | Jogos com visão 360°, ex. Minecraft | Tela bem mais larga e envolvente; a cabeça **gira a câmera** do jogo |
+
+Dá para trocar de modo no programa do PC ou na aba PC do QuestVR,
+sem desconectar — os dois lados ficam sincronizados pelo protocolo.
+
+## Qualidade e atraso
+
+- Padrão novo: **1600×900, 45 FPS, qualidade 82** (antes 1280×720/30/72).
+- Perfis: **Qualidade** 1920×1080/30 FPS/90, **Equilibrado**
+  1600×900/45/82, **Desempenho** 1280×720/60/72.
+- Quadro atrasado é **descartado** em todas as filas (captura, envio,
+  recepção e decodificação): a imagem pode pular um quadro, mas nunca
+  acumula atraso. As estatísticas mostram FPS, ping, Mb/s e quantos
+  quadros foram descartados.
+- Menos atraso ainda: **cabo USB (tethering)** ou Wi-Fi **5 GHz** perto
+  do roteador, PC no cabo de rede, perfil Desempenho se a rede for fraca.
 
 ## Como baixar o aplicativo (.exe)
 
 O `.exe` é gerado pelo GitHub Actions, igual ao APK dos outros projetos:
 
-1. Crie **um único arquivo** no repositório (a integração não tem
-   permissão para criar arquivos de workflow):
-   - Abra: https://github.com/Sparce2/Quest-vr-pc/new/main/.github/workflows
-   - Nome do arquivo: `exe.yml`
-   - Conteúdo: copie de [`docs/workflow-exe.yml`](docs/workflow-exe.yml)
-   - Clique em **Commit changes**
-2. A compilação começa sozinha. Quando terminar com o sinal verde,
-   abra a aba **Actions**, entre na compilação mais recente e baixe o
-   artifact **QuestVrPc-windows**. Dentro do zip está o `QuestVrPc.exe`
-   (não precisa instalar nada, nem .NET).
+Abra a aba **Actions** do repositório, entre na compilação mais
+recente com sinal verde e baixe o artifact **QuestVrPc-windows**.
+Dentro do zip está o `QuestVrPc.exe` (não precisa instalar nada,
+nem .NET).
 
 ## Como usar
 
@@ -49,13 +61,14 @@ O `.exe` é gerado pelo GitHub Actions, igual ao APK dos outros projetos:
 2. Deixe PC e celular na mesma rede: PC no cabo de rede e celular no
    Wi-Fi **5 GHz**, ou celular ligado ao PC por **USB tethering**
    (o mais estável e com menos atraso).
-3. Abra o QuestVR no celular e conecte no PC (descoberta automática
-   ou pelo IP que o programa mostra na tela).
+3. Abra o QuestVR no celular, aba **PC**, escolha o modo
+   (Tela plana ou 360°) e conecte (descoberta automática ou pelo IP).
 4. Abra o jogo no PC, encaixe o celular no VR One Plus e jogue sentado.
 5. Se a frente ficar torta, use **🎯 Centralizar visão** olhando para frente.
 
-### Com Minecraft
+### Com Minecraft (modo 360°)
 
+- Escolha o modo **360° Imersivo** nos dois lados.
 - Use o Minecraft no PC em primeira pessoa, de preferência em janela
   (ative "Capturar só a janela do jogo" se quiser).
 - Andar e quebrar blocos: controle de PS4 ou teclado/mouse como sempre.
@@ -68,6 +81,12 @@ O `.exe` é gerado pelo GitHub Actions, igual ao APK dos outros projetos:
 Funciona do mesmo jeito com outros jogos de primeira pessoa e
 simuladores sentados (corrida, voo), desde que o jogo aceite mouse
 para olhar ao redor.
+
+### Com Death Stranding e jogos sem 360° (modo Tela plana)
+
+- Escolha o modo **Tela plana**: vira um monitor gigante no VR e a
+  cabeça não gira a câmera do jogo, como numa TV enorme.
+- Ande e jogue pelo controle de PS4 ou teclado/mouse, normalmente.
 
 ## Requisitos
 
@@ -94,8 +113,7 @@ para olhar ao redor.
 
 ## Próximos passos (nível 2)
 
-1. Integrar o kit Android no QuestVR e testar de verdade no VR One Plus.
-2. Vídeo H.264 com codificação na placa de vídeo (NVENC/AMF) e
+1. Vídeo H.264 com codificação na placa de vídeo (NVENC/AMF) e
    captura DXGI, para menos latência e mais qualidade.
 3. Driver SteamVR/OpenVR (estilo ALVR): o celular vira um óculos VR
    de verdade no SteamVR, com uma imagem para cada olho — é o caminho
