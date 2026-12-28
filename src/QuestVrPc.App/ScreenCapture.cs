@@ -15,8 +15,9 @@ public sealed class ScreenCapture : IDisposable
     private Bitmap? _scaled;
     private readonly ImageCodecInfo _jpegCodec;
     private EncoderParameters? _encoderParams;
+    private int _lastQuality = -1;
 
-    public int Quality { get; set; } = 72;
+    public int Quality { get; set; } = 82;
 
     public ScreenCapture()
     {
@@ -49,18 +50,31 @@ public sealed class ScreenCapture : IDisposable
             _scaled = new Bitmap(targetWidth, targetHeight, PixelFormat.Format24bppRgb);
         }
 
-        using (var g = Graphics.FromImage(_scaled))
+        // Sem redimensionar quando o alvo e o tamanho da captura: zero perda.
+        var source = _frame;
+        if (bounds.Width != targetWidth || bounds.Height != targetHeight)
         {
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+            using var g = Graphics.FromImage(_scaled);
+            // Bicubico de alta qualidade: bem menos borrao que o bilinear
+            // ao reduzir 1920x1080 para o tamanho transmitido.
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
             g.DrawImage(_frame, 0, 0, targetWidth, targetHeight);
+            source = _scaled;
         }
 
-        _encoderParams?.Dispose();
-        _encoderParams = new EncoderParameters(1);
-        _encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, (long)Math.Clamp(Quality, 10, 95));
+        var quality = Math.Clamp(Quality, 10, 95);
+        if (_encoderParams is null || _lastQuality != quality)
+        {
+            _encoderParams?.Dispose();
+            _encoderParams = new EncoderParameters(1);
+            _encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, (long)quality);
+            _lastQuality = quality;
+        }
 
-        using var ms = new MemoryStream();
-        _scaled.Save(ms, _jpegCodec, _encoderParams);
+        using var ms = new MemoryStream(256 * 1024);
+        source.Save(ms, _jpegCodec, _encoderParams);
         return ms.ToArray();
     }
 
