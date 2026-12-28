@@ -1,0 +1,93 @@
+# Protocolo QuestVR PC — versão 1
+
+Contrato entre o **aplicativo de PC** (este repositório) e o
+**QuestVR Android**. Qualquer cliente que fale este protocolo funciona.
+
+## Portas
+
+| Porta | Transporte | Uso |
+|---|---|---|
+| 7777 | TCP | Sessão: vídeo, pose da cabeça, ping, controle |
+| 7778 | UDP | Descoberta do PC na rede local |
+
+## Descoberta (UDP 7778)
+
+O celular envia um datagrama broadcast com o texto exato:
+
+```
+QUESTVRPC_DISCOVER_V1
+```
+
+O PC responde (unicast) um JSON:
+
+```json
+{ "name": "PC-DO-ADÃO", "protocol": 1, "tcpPort": 7777, "host": "192.168.0.10" }
+```
+
+Se a descoberta falhar (roteador bloqueando broadcast), o celular pode
+conectar direto no IP do PC, porta 7777 — o PC mostra os IPs na tela.
+
+## Sessão (TCP 7777)
+
+Cada mensagem é um quadro binário:
+
+```
+[1 byte: tipo][4 bytes: tamanho do payload, little-endian][payload]
+```
+
+Payload máximo: 8 MiB. JSON sempre em UTF-8, campos em camelCase.
+
+| Tipo | Nome | Direção | Payload |
+|---|---|---|---|
+| 1 | Hello | celular → PC | JSON `{device, protocol, screenWidth, screenHeight}` |
+| 2 | Welcome | PC → celular | JSON `{server, protocol, width, height, fps, codec}` |
+| 3 | VideoFrame | PC → celular | binário, ver abaixo |
+| 4 | HeadPose | celular → PC | JSON, ver abaixo |
+| 5 | Ping | qualquer | 8 bytes: timestamp ms (int64 LE) |
+| 6 | Pong | resposta | mesmo timestamp do Ping |
+| 7 | Control | qualquer | JSON `{action, value?}` — ex.: `{"action":"recenter"}` |
+| 8 | Bye | qualquer | vazio |
+
+### VideoFrame (tipo 3)
+
+```
+[8 bytes: timestamp ms int64 LE][2 bytes: largura uint16 LE]
+[2 bytes: altura uint16 LE][JPEG]
+```
+
+`codec` no Welcome é `"jpeg"` na v1. O PC envia no FPS configurado e
+**descarta quadro atrasado** em vez de enfileirar, para não acumular
+latência. O celular deve mostrar o quadro mais novo que tiver.
+
+### HeadPose (tipo 4)
+
+```json
+{
+  "seq": 123,
+  "timestampMs": 1735689600000,
+  "qx": 0.0, "qy": 0.0, "qz": 0.0, "qw": 1.0,
+  "yawDeg": 12.5, "pitchDeg": -3.0, "rollDeg": 0.4
+}
+```
+
+- `yawDeg`: rotação horizontal da cabeça, graus, cresce virando para a direita.
+- `pitchDeg`: rotação vertical, graus, cresce olhando para cima.
+- `rollDeg`: inclinação lateral (o PC ignora na v1; reservado).
+- Quaternion: reservado para o nível 2 (SteamVR); envie se tiver.
+- Frequência sugerida: a cada quadro de renderização (30–90 Hz).
+- O PC converte **diferenças** de yaw/pitch em movimento relativo do
+  mouse. A primeira pose após conectar (ou após `recenter`) é a
+  referência e não move o mouse.
+
+### Heartbeat e reconexão
+
+O PC manda Ping a cada 1 s; o celular responde Pong com o mesmo
+timestamp (e vice-versa). Se a conexão cair, o celular pode reconectar
+e mandar um novo Hello — o PC aceita um cliente por vez e recentraliza
+a visão a cada conexão.
+
+## Segurança
+
+Protocolo pensado para **rede local confiável** (casa do usuário): sem
+autenticação nem criptografia na v1. Não exponha a porta 7777 na
+internet. Autenticação por código de pareamento está nos próximos passos.
