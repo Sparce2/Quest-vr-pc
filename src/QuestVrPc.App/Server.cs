@@ -400,6 +400,9 @@ public sealed class QuestVrServer : IDisposable
         using var capture = new ScreenCapture();
         var watch = new Stopwatch();
         var failing = false;
+        double average = 0;
+        var fast = false;
+        var tuned = (0, 0, 0);
         // Sem isto o Windows só acorda a cada ~15 ms e 45/60 FPS não saem.
         timeBeginPeriod(1);
         try
@@ -413,11 +416,26 @@ public sealed class QuestVrServer : IDisposable
                     capture.Quality = _settings.JpegQuality;
                     capture.ShowCursor = _settings.ShowCursor;
                     var (width, height) = (_settings.Width, _settings.Height);
+                    if (tuned != (width, height, _settings.Fps))
+                    {
+                        tuned = (width, height, _settings.Fps);
+                        (fast, average) = (false, 0);
+                    }
+                    capture.StretchMode = fast ? ScreenCapture.FastStretch : ScreenCapture.SmoothStretch;
                     var jpeg = capture.CaptureJpeg(width, height, _settings.ForegroundWindowOnly);
                     var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     var frame = Protocol.EncodeVideoFrame(nowMs, width, height, jpeg);
                     if (latest.Put(frame, jpeg.Length)) Stats.RecordDropped();
                     failing = false;
+                    // PC sem fôlego para o FPS pedido: troca o redimensionamento
+                    // bonito pelo rápido.
+                    var took = capture.LastCopyMs + capture.LastEncodeMs;
+                    average = average == 0 ? took : average * 0.9 + took * 0.1;
+                    if (!fast && average > interval * 1.3)
+                    {
+                        fast = true;
+                        Log?.Invoke($"Captura levando {average:0} ms: usando redimensionamento rápido.");
+                    }
                 }
                 catch (Exception e)
                 {

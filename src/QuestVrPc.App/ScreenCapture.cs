@@ -19,7 +19,9 @@ public sealed class ScreenCapture : IDisposable
 
     public int Quality { get; set; } = 82;
     public bool ShowCursor { get; set; } = true;
-    public int StretchMode { get; set; } = 4; // HALFTONE
+    public const int SmoothStretch = 4; // HALFTONE
+    public const int FastStretch = 3;   // COLORONCOLOR
+    public int StretchMode { get; set; } = SmoothStretch;
     public double LastCopyMs { get; private set; }
     public double LastEncodeMs { get; private set; }
 
