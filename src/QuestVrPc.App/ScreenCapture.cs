@@ -19,6 +19,7 @@ public sealed class ScreenCapture : IDisposable
 
     public int Quality { get; set; } = 82;
     public bool ShowCursor { get; set; } = true;
+    public int StretchMode { get; set; } = 4; // HALFTONE
     public double LastCopyMs { get; private set; }
     public double LastEncodeMs { get; private set; }
 
@@ -49,7 +50,7 @@ public sealed class ScreenCapture : IDisposable
             var screen = GetDC(IntPtr.Zero);
             try
             {
-                SetStretchBltMode(target, Halftone);
+                SetStretchBltMode(target, StretchMode);
                 SetBrushOrgEx(target, 0, 0, IntPtr.Zero);
                 if (!StretchBlt(target, 0, 0, targetWidth, targetHeight,
                         screen, bounds.X, bounds.Y, bounds.Width, bounds.Height, SrcCopy))
@@ -102,7 +103,7 @@ public sealed class ScreenCapture : IDisposable
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
 
-    private const int Halftone = 4, SrcCopy = 0x00CC0020, CursorShowing = 1, DiNormal = 3;
+    private const int SrcCopy = 0x00CC0020, CursorShowing = 1, DiNormal = 3;
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct CursorInfo

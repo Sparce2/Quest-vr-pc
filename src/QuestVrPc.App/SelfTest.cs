@@ -83,8 +83,10 @@ internal static class SelfTest
         server.Stop();
 
         using var capture = new ScreenCapture();
-        foreach (var (w, h) in new[] { (1280, 720), (1600, 900), (1920, 1080) })
+        var screen = Screen.PrimaryScreen!.Bounds;
+        foreach (var (w, h, mode) in new[] { (1280, 720, 4), (1280, 720, 3), (screen.Width, screen.Height, 3) })
         {
+            capture.StretchMode = mode;
             double copy = 0, encode = 0;
             for (var i = 0; i < 20; i++)
             {
@@ -92,7 +94,7 @@ internal static class SelfTest
                 copy += capture.LastCopyMs;
                 encode += capture.LastEncodeMs;
             }
-            report.AppendLine($"     {w}x{h} (tela {Screen.PrimaryScreen!.Bounds.Width}x{Screen.PrimaryScreen.Bounds.Height}): " +
+            report.AppendLine($"     modo {mode} {w}x{h} (tela {Screen.PrimaryScreen!.Bounds.Width}x{Screen.PrimaryScreen.Bounds.Height}): " +
                               $"copiar {copy / 20:0.0} ms, JPEG {encode / 20:0.0} ms");
         }
     }
