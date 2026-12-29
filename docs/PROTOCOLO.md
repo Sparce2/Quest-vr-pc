@@ -39,7 +39,7 @@ Payload máximo: 8 MiB. JSON sempre em UTF-8, campos em camelCase.
 
 | Tipo | Nome | Direção | Payload |
 |---|---|---|---|
-| 1 | Hello | celular → PC | JSON `{device, protocol, screenWidth, screenHeight, mode}` |
+| 1 | Hello | celular → PC | JSON `{device, protocol, screenWidth, screenHeight, mode, deviceId?, audio?}` |
 | 2 | Welcome | PC → celular | JSON `{server, protocol, width, height, fps, codec, mode}` |
 | 3 | VideoFrame | PC → celular | binário, ver abaixo |
 | 4 | HeadPose | celular → PC | JSON, ver abaixo |
@@ -47,6 +47,20 @@ Payload máximo: 8 MiB. JSON sempre em UTF-8, campos em camelCase.
 | 6 | Pong | resposta | mesmo timestamp do Ping |
 | 7 | Control | qualquer | JSON `{action, value?}` — `recenter`, `mode` |
 | 8 | Bye | qualquer | vazio |
+| 9 | Gamepad | celular → PC | JSON `{lx, ly, rx, ry, lt, rt, buttons}` |
+| 10 | Audio | PC → celular | `[4 bytes: taxa Hz int32 LE][PCM 16 bits estéreo]` |
+
+### Gamepad (tipo 9)
+
+Eixos de -1 a 1 (y negativo = para cima), gatilhos de 0 a 1. Bits de
+`buttons`: ✕=1, ○=2, □=4, △=8, L1=16, R1=32, Share=64, Options=128,
+L3=256, R3=512, cima=1024, baixo=2048, esquerda=4096, direita=8192.
+O celular reenvia o estado a cada quadro enquanto algo estiver apertado;
+o PC solta tudo após 1 s sem notícias ou quando a conexão cai.
+
+### Audio (tipo 10)
+
+Só é enviado se o Hello trouxer `"audio": true`.
 
 ### VideoFrame (tipo 3)
 
@@ -98,12 +112,16 @@ campo `mode`, são tratados como `"immersive"` (compatível com a v1).
 ### Heartbeat e reconexão
 
 O PC manda Ping a cada 1 s; o celular responde Pong com o mesmo
-timestamp (e vice-versa). Se a conexão cair, o celular pode reconectar
+timestamp (e vice-versa). Quem ficar 8 s (PC) ou 6 s (celular) sem
+receber nada encerra a conexão. Se a conexão cair, o celular pode reconectar
 e mandar um novo Hello — o PC aceita um cliente por vez e recentraliza
 a visão a cada conexão.
 
 ## Segurança
 
-Protocolo pensado para **rede local confiável** (casa do usuário): sem
-autenticação nem criptografia na v1. Não exponha a porta 7777 na
-internet. Autenticação por código de pareamento está nos próximos passos.
+Protocolo para **rede local confiável**. Um celular novo só entra depois
+que a pessoa aceita a pergunta que aparece no PC: nesse intervalo o PC
+manda `{"action":"approval"}` e, se recusado, `Bye`. O `deviceId`
+aceito fica salvo e não é perguntado de novo. Não há criptografia: quem
+consegue escutar a rede consegue ver o vídeo e copiar o `deviceId`.
+Não exponha a porta 7777 na internet.

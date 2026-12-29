@@ -118,7 +118,7 @@ para olhar ao redor.
 3. Driver SteamVR/OpenVR (estilo ALVR): o celular vira um óculos VR
    de verdade no SteamVR, com uma imagem para cada olho — é o caminho
    para Minecraft Java + Vivecraft em VR completo.
-4. Áudio do PC no celular, código de pareamento e perfil de lentes.
+4. Perfis de botões do controle por jogo.
 
 ## Para quem vai revisar / desenvolver
 
@@ -128,9 +128,7 @@ Estrutura:
 src/QuestVrPc.Core/   Protocolo, cabeça->mouse, descoberta, estatísticas
 src/QuestVrPc.App/    Aplicativo Windows (WinForms, captura, servidor)
 tests/                Testes automatizados (console, sem dependências)
-android-client/       Kit Kotlin para integrar ao QuestVR Android
 docs/PROTOCOLO.md     Protocolo v1 completo
-docs/workflow-exe.yml Workflow do GitHub Actions para gerar o .exe
 ```
 
 Compilar e testar (Windows, ou Linux com o SDK do .NET 8):
@@ -147,3 +145,22 @@ em qualquer PC sem codecs externos (upgrade documentado acima);
 protocolo binário simples com JSON nos metadados, fácil de implementar
 no Android e de revisar. Sem segredos no repositório; o protocolo é
 para rede local confiável (ver `docs/PROTOCOLO.md`).
+
+## Novidades 0.9
+
+- **Permissão no PC**: um celular novo só entra depois do seu "Sim".
+- **Som do PC no celular** (vale na próxima conexão).
+- **Controle no celular joga no PC** (teclado e mouse, estilo Minecraft/FPS):
+
+| Controle | PC | Controle | PC |
+|---|---|---|---|
+| Analógico esquerdo | W A S D | Analógico direito | mouse |
+| R2 | clique esquerdo | L2 | clique direito |
+| ✕ | Espaço | ○ | Shift |
+| □ | R | △ | E |
+| L1 / R1 | rolar o mouse | L3 / R3 | Ctrl / F |
+| Options | Esc | Share | Tab |
+| Setas ↑ ← → ↓ | 1 2 3 4 | Share + Options | volta ao menu do QuestVR |
+
+- Configurações salvas em `%AppData%\QuestVrPc\config.json`.
+- O cliente Android fica no repositório QuestVR (`PcClient.kt`).

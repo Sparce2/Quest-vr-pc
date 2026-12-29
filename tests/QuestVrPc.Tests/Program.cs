@@ -106,5 +106,54 @@ Check("modo invalido normaliza p/ immersive", Protocol.ViewModes.Normalize("xyz"
     Check("quadros descartados contados", s.FramesDropped == 2);
 }
 
+// --- Controle -> teclado e mouse ---
+{
+    var pad = new GamepadMapper();
+    var a = pad.Update(new GamepadState(Ly: -1, Rt: 1, Buttons: PadButtons.Cross));
+    Check("controle aperta W, clique e espaco", a.Count == 3 && a.All(x => x.Down));
+    Check("mesmo estado nao repete", pad.Update(new GamepadState(Ly: -1, Rt: 1, Buttons: PadButtons.Cross)).Count == 0);
+    var r = pad.ReleaseAll();
+    Check("soltar tudo nao deixa tecla presa", r.Count == 3 && r.All(x => !x.Down) && !pad.AnyHeld);
+    pad.Update(new GamepadState(Rx: 0.1));
+    Check("analogico dentro da zona morta nao move", pad.Look(0.05) == (0, 0));
+    pad.Update(new GamepadState(Rx: 1));
+    Check("analogico no maximo move", pad.Look(0.02).Dx == 22);
+    Check("atraso grande nao gera giro enorme", pad.Look(5).Dx <= 56);
+}
+{
+    var state = Protocol.DecodeJson<GamepadState>("{\"lx\":0.5,\"buttons\":3}"u8);
+    Check("controle do celular decodifica", state is { Lx: 0.5, Buttons: 3, Rt: 0 });
+}
+
+// --- Audio ---
+{
+    var input = new byte[8];
+    BitConverter.TryWriteBytes(input.AsSpan(0), 1.5f);
+    BitConverter.TryWriteBytes(input.AsSpan(4), -1f);
+    var pcm = AudioConvert.ToPcm16Stereo(input, 2, true);
+    Check("float estereo vira PCM16 com limite",
+        pcm.Length == 4 && BitConverter.ToInt16(pcm, 0) == 32767 && BitConverter.ToInt16(pcm, 2) == -32767);
+    var mono = AudioConvert.ToPcm16Stereo(input.AsSpan(4, 4), 1, true);
+    Check("mono duplica nos dois lados", BitConverter.ToInt16(mono, 0) == BitConverter.ToInt16(mono, 2));
+    var packet = Protocol.EncodeAudio(48000, pcm);
+    Check("pacote de audio leva a taxa", packet[0] == 10 && BitConverter.ToInt32(packet, 5) == 48000);
+}
+
+// --- Configuracoes salvas ---
+{
+    var path = Path.Combine(Path.GetTempPath(), $"questvr-{Guid.NewGuid():N}", "config.json");
+    var s = new ServerSettings { Fps = 30, Sensitivity = 20, TrustedDevices = { "abc" } };
+    s.Save(path);
+    var back = ServerSettings.Load(path);
+    Check("configuracao salva e volta", back.Fps == 30 && back.Sensitivity == 20 && back.TrustedDevices.Contains("abc"));
+    File.WriteAllText(path, "{\"Fps\":9999,\"TcpPort\":-1,\"TrustedDevices\":null}");
+    var fixedUp = ServerSettings.Load(path);
+    Check("arquivo com valores ruins e corrigido",
+        fixedUp.Fps == 60 && fixedUp.TcpPort == 7777 && fixedUp.TrustedDevices.Count == 0);
+    File.WriteAllText(path, "lixo");
+    Check("arquivo quebrado usa o padrao", ServerSettings.Load(path).Fps == 45);
+    Directory.Delete(Path.GetDirectoryName(path)!, true);
+}
+
 Console.WriteLine(failures == 0 ? "\nTODOS OS TESTES PASSARAM" : $"\n{failures} TESTE(S) FALHARAM");
 return failures == 0 ? 0 : 1;

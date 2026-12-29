@@ -25,6 +25,18 @@ public sealed class StreamStats
         }
     }
 
+    /// <summary>Zera tudo (chamado a cada nova conexão).</summary>
+    public void Reset()
+    {
+        lock (_lock)
+        {
+            _frameTimes.Clear();
+            _byteWindow.Clear();
+            _framesSent = _bytesSent = _posesReceived = _framesDropped = 0;
+            _lastPingMs = -1;
+        }
+    }
+
     public void RecordPose() => Interlocked.Increment(ref _posesReceived);
     public void RecordDropped() => Interlocked.Increment(ref _framesDropped);
     public long FramesDropped => Interlocked.Read(ref _framesDropped);

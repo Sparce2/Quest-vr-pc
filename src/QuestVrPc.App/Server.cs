@@ -1,34 +1,12 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Threading.Channels;
 using QuestVrPc.Core;
 
 namespace QuestVrPc.App;
-
-public sealed class ServerSettings
-{
-    public int TcpPort { get; set; } = Protocol.DefaultTcpPort;
-    public int Width { get; set; } = 1600;
-    public int Height { get; set; } = 900;
-    public int Fps { get; set; } = 45;
-    public int JpegQuality { get; set; } = 82;
-    public bool ForegroundWindowOnly { get; set; }
-    public bool HeadMouseEnabled { get; set; } = true;
-    public double Sensitivity { get; set; } = 12.0;
-    /// <summary>"flat" (tela plana/cinema) ou "immersive" (360, cabeca controla a camera).</summary>
-    public string Mode { get; set; } = Protocol.ViewModes.Immersive;
-
-    /// <summary>Perfis rapidos: resolucao, FPS e qualidade JPEG de uma vez.</summary>
-    public void ApplyProfile(string profile)
-    {
-        (Width, Height, Fps, JpegQuality) = profile switch
-        {
-            "quality" => (1920, 1080, 30, 90),
-            "performance" => (1280, 720, 60, 72),
-            _ => (1600, 900, 45, 82), // equilibrado
-        };
-    }
-}
 
 /// <summary>
 /// Servidor QuestVR PC: descoberta UDP, um cliente por vez via TCP,
@@ -39,6 +17,16 @@ public sealed class QuestVrServer : IDisposable
 {
     private readonly ServerSettings _settings;
     private readonly HeadMouseConverter _headMouse = new();
+    private readonly GamepadMapper _pad = new();
+    private readonly object _padLock = new();
+    private long _lastPadAt;
+
+    /// <summary>Pergunta à pessoa se um celular novo pode entrar. Sem isso, recusa.</summary>
+    public Func<string, Task<bool>>? Authorize { get; set; }
+    /// <summary>Algo que precisa ser salvo mudou (celular autorizado, modo).</summary>
+    public event Action? SettingsChanged;
+    /// <summary>Falso nos testes automáticos, para não mexer no mouse/teclado.</summary>
+    public bool InjectInput { get; set; } = true;
     private CancellationTokenSource? _cts;
     private TcpListener? _listener;
     private UdpClient? _discovery;
@@ -66,10 +54,17 @@ public sealed class QuestVrServer : IDisposable
             ? "Modo Tela plana: monitor gigante no VR, cabeca nao gira a camera do jogo."
             : "Modo 360 Imersivo: cabeca controla a camera do jogo.");
         var send = _sessionSend;
-        if (send is not null)
-            _ = send(Protocol.EncodeJson(Protocol.MessageType.Control,
-                new Protocol.Control("mode", mode)));
+        if (send is not null) _ = SendQuietly(send, Protocol.EncodeJson(Protocol.MessageType.Control,
+            new Protocol.Control("mode", mode)));
+        SettingsChanged?.Invoke();
         ModeChanged?.Invoke(mode);
+    }
+
+    private static async Task SendQuietly(Func<byte[], Task> send, byte[] data)
+    {
+        // Se a conexão caiu, o laço de leitura já cuida disso.
+        try { await send(data).ConfigureAwait(false); }
+        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
     }
 
     public QuestVrServer(ServerSettings settings) => _settings = settings;
@@ -107,6 +102,7 @@ public sealed class QuestVrServer : IDisposable
         _discovery?.Dispose();
         Running = false;
         ConnectedDevice = null;
+        ReleaseInput();
         Log?.Invoke("Servidor parado.");
         StateChanged?.Invoke();
     }
@@ -118,7 +114,7 @@ public sealed class QuestVrServer : IDisposable
             if (nic.OperationalStatus != OperationalStatus.Up) continue;
             foreach (var addr in nic.GetIPProperties().UnicastAddresses)
             {
-                if (addr.Address.AddressFamily == AddressFamily.InterNetwork)
+                if (addr.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(addr.Address))
                     yield return addr.Address.ToString();
             }
         }
@@ -173,7 +169,13 @@ public sealed class QuestVrServer : IDisposable
         var stream = client.GetStream();
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
-        var first = await Protocol.ReadMessageAsync(stream, sessionCts.Token).ConfigureAwait(false);
+        // Quem conecta e não se apresenta não pode travar a fila.
+        (Protocol.MessageType Type, byte[] Payload)? first;
+        using (var helloCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            helloCts.CancelAfter(TimeSpan.FromSeconds(5));
+            first = await Protocol.ReadMessageAsync(stream, helloCts.Token).ConfigureAwait(false);
+        }
         if (first is null || first.Value.Type != Protocol.MessageType.Hello)
             throw new InvalidDataException("Primeira mensagem nao foi o Hello.");
         var hello = Protocol.DecodeJson<Protocol.Hello>(first.Value.Payload)
@@ -181,18 +183,6 @@ public sealed class QuestVrServer : IDisposable
         if (hello.Protocol != Protocol.Version)
             Log?.Invoke($"Aviso: celular usa protocolo v{hello.Protocol}, PC usa v{Protocol.Version}.");
 
-        if (Protocol.ViewModes.IsValid(hello.Mode)) _settings.Mode = hello.Mode;
-        ApplySettings();
-        ConnectedDevice = hello.Device;
-        Log?.Invoke($"Celular conectado: {hello.Device} ({hello.ScreenWidth}x{hello.ScreenHeight}).");
-        StateChanged?.Invoke();
-
-        var welcome = new Protocol.Welcome(Environment.MachineName, Protocol.Version,
-            _settings.Width, _settings.Height, _settings.Fps, "jpeg", _settings.Mode);
-        await stream.WriteAsync(Protocol.EncodeJson(Protocol.MessageType.Welcome, welcome), sessionCts.Token)
-            .ConfigureAwait(false);
-
-        _headMouse.Recenter();
         var sendLock = new SemaphoreSlim(1, 1);
         async Task Send(byte[] data)
         {
@@ -201,26 +191,76 @@ public sealed class QuestVrServer : IDisposable
             finally { sendLock.Release(); }
         }
 
+        if (!await IsAllowed(hello, Send).ConfigureAwait(false))
+        {
+            Log?.Invoke($"Conexão recusada: {hello.Device}.");
+            await Send(Protocol.Frame(Protocol.MessageType.Bye, ReadOnlySpan<byte>.Empty)).ConfigureAwait(false);
+            return;
+        }
+
+        if (Protocol.ViewModes.IsValid(hello.Mode)) _settings.Mode = hello.Mode;
+        ApplySettings();
+        Stats.Reset();
+        ConnectedDevice = hello.Device;
+        Log?.Invoke($"Celular conectado: {hello.Device} ({hello.ScreenWidth}x{hello.ScreenHeight}).");
+        StateChanged?.Invoke();
+
+        await Send(Protocol.EncodeJson(Protocol.MessageType.Welcome, new Protocol.Welcome(
+            Environment.MachineName, Protocol.Version,
+            _settings.Width, _settings.Height, _settings.Fps, "jpeg", _settings.Mode))).ConfigureAwait(false);
+
+        _headMouse.Recenter();
         _sessionSend = Send;
         try
         {
-            var receive = ReceiveLoop(stream, Send, sessionCts);
-            var video = VideoLoop(Send, sessionCts.Token);
-            var ping = PingLoop(Send, sessionCts.Token);
-            await Task.WhenAny(receive, video, ping).ConfigureAwait(false);
+            var tasks = new List<Task>
+            {
+                ReceiveLoop(stream, Send, sessionCts),
+                VideoLoop(Send, sessionCts.Token),
+                PingLoop(Send, sessionCts.Token),
+            };
+            if (hello.Audio && _settings.SendAudio) tasks.Add(AudioLoop(Send, sessionCts.Token));
+            var ended = await Task.WhenAny(tasks).ConfigureAwait(false);
+            await ended.ConfigureAwait(false); // mostra o motivo no registro
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            Log?.Invoke("O celular parou de responder; conexão encerrada.");
         }
         finally
         {
             _sessionSend = null;
             sessionCts.Cancel();
+            ReleaseInput();
         }
+    }
+
+    private async Task<bool> IsAllowed(Protocol.Hello hello, Func<byte[], Task> send)
+    {
+        if (!_settings.RequireApproval) return true;
+        var id = string.IsNullOrWhiteSpace(hello.DeviceId) ? null : hello.DeviceId;
+        lock (_settings.TrustedDevices)
+            if (id is not null && _settings.TrustedDevices.Contains(id)) return true;
+        if (Authorize is null) return false;
+        await send(Protocol.EncodeJson(Protocol.MessageType.Control, new Protocol.Control("approval")))
+            .ConfigureAwait(false);
+        if (!await Authorize(hello.Device).ConfigureAwait(false)) return false;
+        if (id is not null)
+        {
+            lock (_settings.TrustedDevices) _settings.TrustedDevices.Add(id);
+            SettingsChanged?.Invoke();
+        }
+        return true;
     }
 
     private async Task ReceiveLoop(NetworkStream stream, Func<byte[], Task> send, CancellationTokenSource sessionCts)
     {
+        using var alive = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token);
         while (!sessionCts.IsCancellationRequested)
         {
-            var msg = await Protocol.ReadMessageAsync(stream, sessionCts.Token).ConfigureAwait(false);
+            // O celular manda Ping a cada 1 s: silêncio longo = conexão morta.
+            alive.CancelAfter(TimeSpan.FromSeconds(8));
+            var msg = await Protocol.ReadMessageAsync(stream, alive.Token).ConfigureAwait(false);
             if (msg is null) return;
             switch (msg.Value.Type)
             {
@@ -230,7 +270,11 @@ public sealed class QuestVrServer : IDisposable
                     Stats.RecordPose();
                     ApplySettings();
                     var (dx, dy) = _headMouse.Update(pose.YawDeg, pose.PitchDeg);
-                    MouseInjector.Move(dx, dy);
+                    if (InjectInput) InputInjector.Move(dx, dy);
+                    break;
+                case Protocol.MessageType.Gamepad:
+                    var state = Protocol.DecodeJson<GamepadState>(msg.Value.Payload);
+                    if (state is not null && _settings.GamepadEnabled) ApplyGamepad(state);
                     break;
                 case Protocol.MessageType.Ping:
                     if (msg.Value.Payload.Length == 8)
@@ -252,6 +296,55 @@ public sealed class QuestVrServer : IDisposable
                     return;
             }
         }
+    }
+
+    private void ApplyGamepad(GamepadState state)
+    {
+        lock (_padLock)
+        {
+            var now = Stopwatch.GetTimestamp();
+            var seconds = _lastPadAt == 0 ? 0 : (now - _lastPadAt) / (double)Stopwatch.Frequency;
+            _lastPadAt = now;
+            var actions = _pad.Update(state);
+            var (dx, dy) = _pad.Look(seconds);
+            if (!InjectInput) return;
+            InputInjector.Apply(actions);
+            InputInjector.Move(dx, dy);
+        }
+    }
+
+    /// <summary>Solta tudo que o controle do celular estiver segurando.</summary>
+    private void ReleaseInput()
+    {
+        lock (_padLock)
+        {
+            var actions = _pad.ReleaseAll();
+            _lastPadAt = 0;
+            if (InjectInput) InputInjector.Apply(actions);
+        }
+    }
+
+    private async Task AudioLoop(Func<byte[], Task> send, CancellationToken ct)
+    {
+        // Fila curta: se a rede atrasar, o som velho é jogado fora.
+        var queue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(6)
+            { FullMode = BoundedChannelFullMode.DropOldest });
+        AudioCapture? capture = null;
+        try
+        {
+            capture = new AudioCapture((rate, pcm) => queue.Writer.TryWrite(Protocol.EncodeAudio(rate, pcm)));
+        }
+        catch (Exception e)
+        {
+            Log?.Invoke($"Sem som: não consegui capturar o áudio do PC ({e.Message}).");
+        }
+        try
+        {
+            // Sem áudio, a tarefa só espera (não derruba o vídeo).
+            await foreach (var packet in queue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+                await send(packet).ConfigureAwait(false);
+        }
+        finally { capture?.Dispose(); }
     }
 
     /// <summary>
@@ -299,26 +392,46 @@ public sealed class QuestVrServer : IDisposable
         }
     }
 
+    [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint ms);
+
     private void CaptureLoop(LatestFrame latest, CancellationToken ct)
     {
         using var capture = new ScreenCapture();
-        while (!ct.IsCancellationRequested)
+        var watch = new Stopwatch();
+        var failing = false;
+        // Sem isto o Windows só acorda a cada ~15 ms e 45/60 FPS não saem.
+        timeBeginPeriod(1);
+        try
         {
-            var started = DateTime.UtcNow;
-            capture.Quality = _settings.JpegQuality;
-            var jpeg = capture.CaptureJpeg(_settings.Width, _settings.Height, _settings.ForegroundWindowOnly);
-            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var frame = Protocol.EncodeVideoFrame(nowMs, _settings.Width, _settings.Height, jpeg);
-            if (latest.Put(frame, jpeg.Length)) Stats.RecordDropped();
-
-            var interval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(_settings.Fps, 5, 60));
-            var wait = interval - (DateTime.UtcNow - started);
-            if (wait > TimeSpan.Zero)
+            while (!ct.IsCancellationRequested)
             {
-                // Espera curta e precisa, sem dormir alem do ritmo do FPS.
-                if (ct.WaitHandle.WaitOne(wait)) break;
+                watch.Restart();
+                var interval = 1000.0 / Math.Clamp(_settings.Fps, 5, 60);
+                try
+                {
+                    capture.Quality = _settings.JpegQuality;
+                    capture.ShowCursor = _settings.ShowCursor;
+                    var (width, height) = (_settings.Width, _settings.Height);
+                    var jpeg = capture.CaptureJpeg(width, height, _settings.ForegroundWindowOnly);
+                    var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    var frame = Protocol.EncodeVideoFrame(nowMs, width, height, jpeg);
+                    if (latest.Put(frame, jpeg.Length)) Stats.RecordDropped();
+                    failing = false;
+                }
+                catch (Exception e)
+                {
+                    // Tela bloqueada, aviso do Windows etc.: tenta de novo sem derrubar a conexão.
+                    if (!failing) Log?.Invoke($"Captura pausada: {e.Message}");
+                    failing = true;
+                    interval = 500;
+                }
+
+                var wait = interval - watch.Elapsed.TotalMilliseconds;
+                if (wait >= 1 && ct.WaitHandle.WaitOne((int)wait)) break;
             }
         }
+        finally { timeEndPeriod(1); }
     }
 
     private async Task SenderLoop(LatestFrame latest, Func<byte[], Task> send, CancellationToken ct)
@@ -335,7 +448,12 @@ public sealed class QuestVrServer : IDisposable
     {
         while (!ct.IsCancellationRequested)
         {
+            // Controle mudo há mais de 1 s com tecla segurada: solta (app em 2º plano).
             await Task.Delay(1000, ct).ConfigureAwait(false);
+            lock (_padLock)
+            {
+                if (_pad.AnyHeld && Stopwatch.GetElapsedTime(_lastPadAt).TotalSeconds > 1) ReleaseInput();
+            }
             await send(Protocol.EncodePing(Protocol.MessageType.Ping,
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())).ConfigureAwait(false);
         }

@@ -26,6 +26,8 @@ public static class Protocol
         Pong = 6,       // resposta ao Ping (mesmo timestamp)
         Control = 7,    // qualquer lado (JSON: recenter, quality, ...)
         Bye = 8,        // qualquer lado (sem payload)
+        Gamepad = 9,    // celular -> PC (JSON: controle ligado no celular)
+        Audio = 10,     // PC -> celular ([4B taxa Hz][PCM 16 bits estereo])
     }
 
     /// <summary>Modos de exibicao: tela plana (cinema) ou imersivo 360 (cabeca controla a camera).</summary>
@@ -38,7 +40,8 @@ public static class Protocol
     }
 
     public sealed record Hello(string Device, int Protocol, int ScreenWidth, int ScreenHeight,
-                               string Mode = ViewModes.Immersive);
+                               string Mode = ViewModes.Immersive,
+                               string? DeviceId = null, bool Audio = false);
     public sealed record Welcome(string Server, int Protocol, int Width, int Height, int Fps, string Codec,
                                  string Mode = ViewModes.Immersive);
     public sealed record HeadPose(long Seq, long TimestampMs, double Qx, double Qy, double Qz, double Qw,
@@ -83,6 +86,14 @@ public static class Protocol
         width = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(8, 2));
         height = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(10, 2));
         return true;
+    }
+
+    public static byte[] EncodeAudio(int sampleRate, ReadOnlySpan<byte> pcm)
+    {
+        var payload = new byte[4 + pcm.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(0, 4), sampleRate);
+        pcm.CopyTo(payload.AsSpan(4));
+        return Frame(MessageType.Audio, payload);
     }
 
     public static byte[] EncodePing(MessageType type, long timestampMs)

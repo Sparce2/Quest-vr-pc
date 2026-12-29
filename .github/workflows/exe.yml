@@ -15,5 +15,12 @@ jobs:
           --self-contained true
           -p:PublishSingleFile=true
           -o publish
+      - name: Teste de ponta a ponta (servidor de verdade)
+        shell: pwsh
+        run: |
+          $p = Start-Process publish/QuestVrPc.exe -ArgumentList '--autoteste','autoteste.txt' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Output "travou" }
+          if (Test-Path autoteste.txt) { Get-Content autoteste.txt -Encoding utf8 }
+          exit $p.ExitCode
       - uses: actions/upload-artifact@v4
         with: { name: QuestVrPc-windows, path: publish/QuestVrPc.exe }

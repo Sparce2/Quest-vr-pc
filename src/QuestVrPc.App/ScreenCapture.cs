@@ -11,13 +11,14 @@ namespace QuestVrPc.App;
 /// </summary>
 public sealed class ScreenCapture : IDisposable
 {
-    private Bitmap? _frame;
     private Bitmap? _scaled;
     private readonly ImageCodecInfo _jpegCodec;
     private EncoderParameters? _encoderParams;
     private int _lastQuality = -1;
+    private readonly MemoryStream _buffer = new(512 * 1024);
 
     public int Quality { get; set; } = 82;
+    public bool ShowCursor { get; set; } = true;
 
     public ScreenCapture()
     {
@@ -31,37 +32,32 @@ public sealed class ScreenCapture : IDisposable
         var bounds = foregroundWindowOnly ? ForegroundWindowBounds() : Screen.PrimaryScreen!.Bounds;
         if (bounds.Width <= 0 || bounds.Height <= 0) bounds = Screen.PrimaryScreen!.Bounds;
 
-        _frame ??= new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
-        if (_frame.Width != bounds.Width || _frame.Height != bounds.Height)
+        if (_scaled is null || _scaled.Width != targetWidth || _scaled.Height != targetHeight)
         {
-            _frame.Dispose();
-            _frame = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
-        }
-
-        using (var g = Graphics.FromImage(_frame))
-        {
-            g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
-        }
-
-        _scaled ??= new Bitmap(targetWidth, targetHeight, PixelFormat.Format24bppRgb);
-        if (_scaled.Width != targetWidth || _scaled.Height != targetHeight)
-        {
-            _scaled.Dispose();
+            _scaled?.Dispose();
             _scaled = new Bitmap(targetWidth, targetHeight, PixelFormat.Format24bppRgb);
         }
 
-        // Sem redimensionar quando o alvo e o tamanho da captura: zero perda.
-        var source = _frame;
-        if (bounds.Width != targetWidth || bounds.Height != targetHeight)
+        // Copia e redimensiona num passo só (StretchBlt), bem mais rápido
+        // que copiar a tela inteira e reduzir depois com GDI+.
+        using (var g = Graphics.FromImage(_scaled))
         {
-            using var g = Graphics.FromImage(_scaled);
-            // Bicubico de alta qualidade: bem menos borrao que o bilinear
-            // ao reduzir 1920x1080 para o tamanho transmitido.
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
-            g.DrawImage(_frame, 0, 0, targetWidth, targetHeight);
-            source = _scaled;
+            var target = g.GetHdc();
+            var screen = GetDC(IntPtr.Zero);
+            try
+            {
+                SetStretchBltMode(target, Halftone);
+                SetBrushOrgEx(target, 0, 0, IntPtr.Zero);
+                if (!StretchBlt(target, 0, 0, targetWidth, targetHeight,
+                        screen, bounds.X, bounds.Y, bounds.Width, bounds.Height, SrcCopy))
+                    throw new InvalidOperationException("o Windows não deixou capturar a tela (bloqueada?)");
+                if (ShowCursor) DrawCursor(target, bounds, targetWidth, targetHeight);
+            }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, screen);
+                g.ReleaseHdc(target);
+            }
         }
 
         var quality = Math.Clamp(Quality, 10, 95);
@@ -73,9 +69,19 @@ public sealed class ScreenCapture : IDisposable
             _lastQuality = quality;
         }
 
-        using var ms = new MemoryStream(256 * 1024);
-        source.Save(ms, _jpegCodec, _encoderParams);
-        return ms.ToArray();
+        _buffer.SetLength(0);
+        _scaled.Save(_buffer, _jpegCodec, _encoderParams);
+        return _buffer.ToArray();
+    }
+
+    /// <summary>A captura do Windows não inclui o ponteiro; desenha por cima (menus).</summary>
+    private static void DrawCursor(IntPtr hdc, Rectangle bounds, int width, int height)
+    {
+        var info = new CursorInfo { Size = System.Runtime.InteropServices.Marshal.SizeOf<CursorInfo>() };
+        if (!GetCursorInfo(ref info) || (info.Flags & CursorShowing) == 0) return; // jogo escondeu
+        var x = (info.X - bounds.X) * width / bounds.Width;
+        var y = (info.Y - bounds.Y) * height / bounds.Height;
+        DrawIconEx(hdc, x, y, info.Cursor, 0, 0, 0, IntPtr.Zero, DiNormal);
     }
 
     private static Rectangle ForegroundWindowBounds()
@@ -90,6 +96,39 @@ public sealed class ScreenCapture : IDisposable
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
 
+    private const int Halftone = 4, SrcCopy = 0x00CC0020, CursorShowing = 1, DiNormal = 3;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct CursorInfo
+    {
+        public int Size;
+        public int Flags;
+        public IntPtr Cursor;
+        public int X, Y;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetCursorInfo(ref CursorInfo info);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr icon, int w, int h, int step, IntPtr brush, int flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr previous);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool StretchBlt(IntPtr dest, int x, int y, int w, int h,
+        IntPtr source, int sx, int sy, int sw, int sh, int operation);
+
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
@@ -98,7 +137,7 @@ public sealed class ScreenCapture : IDisposable
 
     public void Dispose()
     {
-        _frame?.Dispose();
+        _buffer.Dispose();
         _scaled?.Dispose();
         _encoderParams?.Dispose();
     }

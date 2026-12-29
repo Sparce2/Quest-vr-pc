@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using QuestVrPc.Core;
 
 namespace QuestVrPc.App;
 
@@ -35,21 +36,43 @@ public sealed class MainForm : Form
     private readonly NumericUpDown _numSensitivity = new();
     private readonly CheckBox _chkHeadMouse = new();
     private readonly CheckBox _chkWindowOnly = new();
+    private readonly CheckBox _chkAudio = new();
+    private readonly CheckBox _chkGamepad = new();
+    private readonly CheckBox _chkCursor = new();
+    private readonly CheckBox _chkApproval = new();
+    private readonly RoundedButton _btnForget = new();
+    private readonly string _configPath;
+    private bool _loading = true;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 400 };
-    private string _profile = "balanced";
+    private string _profile = "";
 
-    public MainForm(ServerSettings settings, bool autoStart)
+    public MainForm(ServerSettings settings, string configPath, bool autoStart)
     {
         _settings = settings;
+        _configPath = configPath;
+        _profile = (settings.Width, settings.Fps, settings.JpegQuality) switch
+        {
+            (1920, 30, 90) => "quality",
+            (1600, 45, 82) => "balanced",
+            (1280, 60, 72) => "performance",
+            _ => "",
+        };
+        SuspendLayout();
+        // Posições pensadas em 100%; o Windows escala para 125%, 150%...
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScroll = true;
         _server = new QuestVrServer(settings);
-        _server.Log += msg => BeginInvoke(() => AppendLog(msg));
-        _server.StateChanged += () => BeginInvoke(RefreshStatus);
-        _server.ModeChanged += _ => BeginInvoke(RefreshModeButtons);
+        _server.Log += msg => OnUi(() => AppendLog(msg));
+        _server.StateChanged += () => OnUi(RefreshStatus);
+        _server.ModeChanged += _ => OnUi(RefreshModeButtons);
+        _server.SettingsChanged += () => OnUi(Persist);
+        _server.Authorize = AskPermission;
 
         Text = "Quest VR PC — servidor para o QuestVR Android";
         Width = 860;
-        Height = 760;
-        MinimumSize = new Size(760, 660);
+        Height = Math.Min(880, Screen.PrimaryScreen?.WorkingArea.Height ?? 880);
+        MinimumSize = new Size(760, 560);
         Font = new Font("Segoe UI", 10);
         ForeColor = Color.White;
         DoubleBuffered = true;
@@ -135,7 +158,7 @@ public sealed class MainForm : Form
         }
         _cmbResolution.Items.AddRange(new object[]
             { "960 x 540 (leve)", "1280 x 720", "1600 x 900 (recomendado)", "1920 x 1080 (pesado)" });
-        _cmbResolution.SelectedIndex = 2;
+        _cmbResolution.SelectedIndex = ResolutionIndex();
         _cmbResolution.DropDownStyle = ComboBoxStyle.DropDownList;
         AddRow(qualityCard, "Resolução:", _cmbResolution, 122, 18);
         _numFps.Minimum = 10; _numFps.Maximum = 60; _numFps.Value = _settings.Fps;
@@ -148,7 +171,7 @@ public sealed class MainForm : Form
         AddRow(qualityCard, "Cabeça:", _numSensitivity, 122, 640);
 
         _chkHeadMouse.Text = "Cabeça move o mouse no modo 360°";
-        _chkHeadMouse.Checked = true;
+        _chkHeadMouse.Checked = _settings.HeadMouseEnabled;
         _chkHeadMouse.Location = new Point(30, 586);
         _chkHeadMouse.AutoSize = true;
         _chkHeadMouse.BackColor = Color.Transparent;
@@ -156,15 +179,30 @@ public sealed class MainForm : Form
         _chkWindowOnly.Location = new Point(430, 586);
         _chkWindowOnly.AutoSize = true;
         _chkWindowOnly.BackColor = Color.Transparent;
+        _chkWindowOnly.Checked = _settings.ForegroundWindowOnly;
+        Option(_chkAudio, "Som do PC no celular (vale na próxima conexão)", _settings.SendAudio, 30, 616);
+        Option(_chkGamepad, "Controle do celular joga no PC", _settings.GamepadEnabled, 430, 616);
+        Option(_chkCursor, "Mostrar o ponteiro do mouse", _settings.ShowCursor, 30, 646);
+        Option(_chkApproval, "Perguntar antes de um celular novo entrar", _settings.RequireApproval, 430, 646);
+        _btnForget.Text = "Esquecer celulares";
+        _btnForget.Location = new Point(620, 156);
+        _btnForget.Size = new Size(196, 64);
+        _btnForget.Font = new Font("Segoe UI", 10, FontStyle.Bold);
+        _btnForget.Click += (_, _) =>
+        {
+            lock (_settings.TrustedDevices) _settings.TrustedDevices.Clear();
+            Persist();
+            AppendLog("Celulares autorizados apagados: o próximo vai pedir permissão.");
+        };
 
-        _lblStats.Location = new Point(30, 618);
+        _lblStats.Location = new Point(30, 682);
         _lblStats.AutoSize = true;
         _lblStats.Font = new Font("Segoe UI", 11, FontStyle.Bold);
         _lblStats.ForeColor = Color.FromArgb(140, 230, 255);
         _lblStats.BackColor = Color.Transparent;
 
-        _txtLog.Location = new Point(28, 650);
-        _txtLog.Size = new Size(788, 56);
+        _txtLog.Location = new Point(28, 712);
+        _txtLog.Size = new Size(788, 100);
         _txtLog.Multiline = true;
         _txtLog.ReadOnly = true;
         _txtLog.ScrollBars = ScrollBars.Vertical;
@@ -172,15 +210,16 @@ public sealed class MainForm : Form
         _txtLog.BackColor = Color.FromArgb(14, 18, 34);
         _txtLog.ForeColor = Color.FromArgb(170, 185, 215);
         _txtLog.Font = new Font("Segoe UI", 9);
-        _txtLog.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
 
         Controls.AddRange(new Control[]
         {
             title, titlePc, subtitle, accentBar, _lblStatus, _btnToggle, _btnRecenter,
-            modeCard, qualityCard, _chkHeadMouse, _chkWindowOnly, _lblStats, _txtLog,
+            modeCard, qualityCard, _chkHeadMouse, _chkWindowOnly, _chkAudio, _chkGamepad,
+            _chkCursor, _chkApproval, _btnForget, _lblStats, _txtLog,
         });
 
-        foreach (Control c in new Control[] { _cmbResolution, _numFps, _numQuality, _numSensitivity, _chkHeadMouse, _chkWindowOnly })
+        foreach (Control c in new Control[] { _cmbResolution, _numFps, _numQuality, _numSensitivity,
+                     _chkHeadMouse, _chkWindowOnly, _chkAudio, _chkGamepad, _chkCursor, _chkApproval })
         {
             c.TextChanged += (_, _) => ReadSettings();
             if (c is CheckBox chk) chk.CheckedChanged += (_, _) => ReadSettings();
@@ -192,10 +231,51 @@ public sealed class MainForm : Form
         RefreshStatus();
         RefreshModeButtons();
         RefreshProfileButtons();
+        ResumeLayout(false);
+        PerformLayout();
+        _loading = false;
         AppendLog("Pronto. Clique em Ligar servidor e abra a aba PC no QuestVR (mesma rede).");
         AppendLog("Dica anti-atraso: cabo USB (tethering) ou Wi-Fi 5 GHz perto do roteador, PC no cabo de rede.");
-        if (autoStart) ToggleServer();
+        // Só depois da janela existir, senão os avisos do servidor quebram.
+        if (autoStart) Shown += (_, _) => ToggleServer();
     }
+
+    private void Option(CheckBox box, string text, bool value, int x, int y)
+    {
+        box.Text = text;
+        box.Checked = value;
+        box.Location = new Point(x, y);
+        box.AutoSize = true;
+        box.BackColor = Color.Transparent;
+    }
+
+    private void OnUi(Action action)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated) return;
+        try { BeginInvoke(action); }
+        catch (InvalidOperationException) { /* janela fechando */ }
+    }
+
+    private Task<bool> AskPermission(string device)
+    {
+        var answer = new TaskCompletionSource<bool>();
+        if (!IsHandleCreated || IsDisposed) return Task.FromResult(false);
+        BeginInvoke(() =>
+        {
+            Activate();
+            var result = MessageBox.Show(this,
+                $"O celular \"{device}\" quer ver sua tela e controlar o mouse e o teclado.\n\n" +
+                "Só aceite se for o seu celular.",
+                "Permitir conexão?", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2);
+            answer.TrySetResult(result == DialogResult.Yes);
+        });
+        return answer.Task;
+    }
+
+    private void Persist() => _settings.Save(_configPath);
+
+    private int ResolutionIndex() => _settings.Width switch { 960 => 0, 1280 => 1, 1920 => 3, _ => 2 };
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -254,6 +334,7 @@ public sealed class MainForm : Form
     {
         _server.SetMode(mode);
         RefreshModeButtons();
+        Persist();
     }
 
     private void RefreshModeButtons()
@@ -269,9 +350,12 @@ public sealed class MainForm : Form
     {
         _profile = profile;
         _settings.ApplyProfile(profile);
-        _cmbResolution.SelectedIndex = _settings.Width switch { 960 => 0, 1280 => 1, 1920 => 3, _ => 2 };
-        _numFps.Value = _settings.Fps;
-        _numQuality.Value = _settings.JpegQuality;
+        var (fps, quality) = (_settings.Fps, _settings.JpegQuality);
+        _loading = true; // cada campo alterado releria os outros ainda antigos
+        _cmbResolution.SelectedIndex = ResolutionIndex();
+        _numFps.Value = fps;
+        _numQuality.Value = quality;
+        _loading = false;
         ReadSettings();
         RefreshProfileButtons();
         AppendLog($"Perfil aplicado: {profile} ({_settings.Width}x{_settings.Height}, {_settings.Fps} FPS, qualidade {_settings.JpegQuality}).");
@@ -289,6 +373,7 @@ public sealed class MainForm : Form
 
     private void ReadSettings()
     {
+        if (_loading) return;
         (_settings.Width, _settings.Height) = _cmbResolution.SelectedIndex switch
         {
             0 => (960, 540),
@@ -301,7 +386,12 @@ public sealed class MainForm : Form
         _settings.Sensitivity = (double)_numSensitivity.Value;
         _settings.HeadMouseEnabled = _chkHeadMouse.Checked;
         _settings.ForegroundWindowOnly = _chkWindowOnly.Checked;
+        _settings.SendAudio = _chkAudio.Checked;
+        _settings.GamepadEnabled = _chkGamepad.Checked;
+        _settings.ShowCursor = _chkCursor.Checked;
+        _settings.RequireApproval = _chkApproval.Checked;
         _server.ApplySettings();
+        Persist();
     }
 
     private void ToggleServer()
@@ -356,6 +446,7 @@ public sealed class MainForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _timer.Stop();
+        Persist();
         _server.Dispose();
         base.OnFormClosed(e);
     }

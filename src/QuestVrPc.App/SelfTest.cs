@@ -1,0 +1,94 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Text;
+using QuestVrPc.Core;
+
+namespace QuestVrPc.App;
+
+/// <summary>
+/// Teste de ponta a ponta usado no GitHub Actions: sobe o servidor de verdade,
+/// conecta um "celular" falso pela própria máquina e confere o vídeo.
+/// </summary>
+internal static class SelfTest
+{
+    public static int Run(string reportPath)
+    {
+        var report = new StringBuilder();
+        var code = 1;
+        try
+        {
+            Task.Run(() => RunAsync(report)).GetAwaiter().GetResult();
+            code = 0;
+        }
+        catch (Exception e)
+        {
+            report.AppendLine($"FALHOU: {e}");
+        }
+        File.WriteAllText(reportPath, report.ToString());
+        return code;
+    }
+
+    private static async Task RunAsync(StringBuilder report)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        var settings = new ServerSettings { TcpPort = 17777, Width = 1280, Height = 720, Fps = 60 };
+        using var server = new QuestVrServer(settings) { InjectInput = false };
+        server.Log += m => { lock (report) report.AppendLine($"  servidor: {m}"); };
+        server.Authorize = device => Task.FromResult(device == "autorizado");
+        server.Start();
+
+        // 1) Celular recusado não recebe nada da tela.
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync("127.0.0.1", settings.TcpPort, ct);
+            var stream = client.GetStream();
+            await Hello(stream, "intruso", ct);
+            while (await Protocol.ReadMessageAsync(stream, ct) is { } msg && msg.Type != Protocol.MessageType.Bye)
+                Require(msg.Type == Protocol.MessageType.Control, $"recusado recebeu {msg.Type}");
+            report.AppendLine("OK   celular recusado não vê a tela");
+        }
+
+        // 2) Celular aceito: boas-vindas e vídeo JPEG.
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync("127.0.0.1", settings.TcpPort, ct);
+            var stream = client.GetStream();
+            await Hello(stream, "autorizado", ct);
+            var welcomed = false;
+            var frames = 0;
+            var bytes = 0L;
+            var watch = new Stopwatch();
+            while (frames < 60)
+            {
+                var msg = await Protocol.ReadMessageAsync(stream, ct)
+                          ?? throw new InvalidOperationException("conexão fechou antes do vídeo");
+                if (msg.Type == Protocol.MessageType.Welcome) welcomed = true;
+                if (msg.Type != Protocol.MessageType.VideoFrame) continue;
+                Require(welcomed, "vídeo antes das boas-vindas");
+                Require(Protocol.TryParseVideoHeader(msg.Payload, out _, out var w, out var h)
+                        && w == 1280 && h == 720, "tamanho do quadro errado");
+                Require(msg.Payload[12] == 0xFF && msg.Payload[13] == 0xD8, "quadro não é JPEG");
+                if (frames++ == 0) watch.Start(); else bytes += msg.Payload.Length;
+            }
+            report.AppendLine($"OK   60 quadros: {59 / watch.Elapsed.TotalSeconds:0} FPS, " +
+                              $"{bytes / 59 / 1024} KB por quadro (máquina de teste)");
+
+            await stream.WriteAsync(Protocol.EncodeJson(Protocol.MessageType.Gamepad,
+                new GamepadState(Ly: -1, Buttons: PadButtons.Cross)), ct);
+            await stream.WriteAsync(Protocol.EncodeJson(Protocol.MessageType.HeadPose,
+                new Protocol.HeadPose(1, 0, 0, 0, 0, 1, 10, 0, 0)), ct);
+            await stream.WriteAsync(Protocol.Frame(Protocol.MessageType.Bye, ReadOnlySpan<byte>.Empty), ct);
+        }
+        server.Stop();
+    }
+
+    private static async Task Hello(Stream stream, string device, CancellationToken ct)
+        => await stream.WriteAsync(Protocol.EncodeJson(Protocol.MessageType.Hello,
+            new Protocol.Hello(device, Protocol.Version, 2400, 1080, "flat", device, Audio: true)), ct);
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
