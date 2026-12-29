@@ -24,14 +24,14 @@ internal static class SelfTest
         {
             report.AppendLine($"FALHOU: {e}");
         }
-        try { Screenshot("janela.png"); }
+        try { Screenshot("janela.png", report); }
         catch (Exception e) { report.AppendLine($"FALHOU ao abrir a janela: {e}"); code = 1; }
         File.WriteAllText(reportPath, report.ToString());
         return code;
     }
 
     /// <summary>Abre a janela principal e guarda uma foto dela, para conferir o desenho.</summary>
-    private static void Screenshot(string path)
+    private static void Screenshot(string path, StringBuilder report)
     {
         var config = Path.Combine(Path.GetTempPath(), "questvr-autoteste.json");
         using var form = new MainForm(new ServerSettings(), config, false);
@@ -40,7 +40,33 @@ internal static class SelfTest
         using var image = new System.Drawing.Bitmap(form.Width, form.Height);
         form.DrawToBitmap(image, new System.Drawing.Rectangle(0, 0, form.Width, form.Height));
         image.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        var problems = 0;
+        CheckLayout(form, report, ref problems);
+        report.AppendLine($"     janela {form.Width}x{form.Height}: {problems} item(ns) sobrepostos ou cortados");
         form.Close();
+    }
+
+    /// <summary>Aponta controles que se sobrepõem ou passam da borda.</summary>
+    private static void CheckLayout(Control parent, StringBuilder report, ref int problems)
+    {
+        var children = parent.Controls.Cast<Control>().Where(c => c.Visible).ToList();
+        static string Name(Control c) => $"{c.GetType().Name} '{c.Text.Split('\n')[0]}' {c.Bounds}";
+        for (var i = 0; i < children.Count; i++)
+        {
+            var a = children[i];
+            if (parent is Form or Panel && (a.Right > parent.ClientSize.Width || a.Left < 0))
+            {
+                problems++;
+                report.AppendLine($"AVISO cortado: {Name(a)}");
+            }
+            foreach (var b in children.Skip(i + 1))
+                if (a.Bounds.IntersectsWith(b.Bounds))
+                {
+                    problems++;
+                    report.AppendLine($"AVISO sobreposto: {Name(a)} x {Name(b)}");
+                }
+            if (a is Panel) CheckLayout(a, report, ref problems);
+        }
     }
 
     private static async Task RunAsync(StringBuilder report)
