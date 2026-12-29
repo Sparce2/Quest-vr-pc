@@ -24,8 +24,23 @@ internal static class SelfTest
         {
             report.AppendLine($"FALHOU: {e}");
         }
+        try { Screenshot("janela.png"); }
+        catch (Exception e) { report.AppendLine($"FALHOU ao abrir a janela: {e}"); code = 1; }
         File.WriteAllText(reportPath, report.ToString());
         return code;
+    }
+
+    /// <summary>Abre a janela principal e guarda uma foto dela, para conferir o desenho.</summary>
+    private static void Screenshot(string path)
+    {
+        var config = Path.Combine(Path.GetTempPath(), "questvr-autoteste.json");
+        using var form = new MainForm(new ServerSettings(), config, false);
+        form.Show();
+        Application.DoEvents();
+        using var image = new System.Drawing.Bitmap(form.Width, form.Height);
+        form.DrawToBitmap(image, new System.Drawing.Rectangle(0, 0, form.Width, form.Height));
+        image.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        form.Close();
     }
 
     private static async Task RunAsync(StringBuilder report)
