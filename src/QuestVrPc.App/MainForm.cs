@@ -162,13 +162,13 @@ public sealed class MainForm : Form
         _cmbResolution.DropDownStyle = ComboBoxStyle.DropDownList;
         AddRow(qualityCard, "Resolução:", _cmbResolution, 122, 18);
         _numFps.Minimum = 10; _numFps.Maximum = 60; _numFps.Value = _settings.Fps;
-        AddRow(qualityCard, "FPS:", _numFps, 122, 300);
+        AddRow(qualityCard, "FPS:", _numFps, 122, 290);
         _numQuality.Minimum = 30; _numQuality.Maximum = 95; _numQuality.Value = _settings.JpegQuality;
-        AddRow(qualityCard, "Imagem:", _numQuality, 122, 470);
+        AddRow(qualityCard, "Imagem:", _numQuality, 122, 455);
         _numSensitivity.Minimum = 2; _numSensitivity.Maximum = 40;
         _numSensitivity.DecimalPlaces = 1; _numSensitivity.Increment = 0.5M;
         _numSensitivity.Value = (decimal)_settings.Sensitivity;
-        AddRow(qualityCard, "Cabeça:", _numSensitivity, 122, 640);
+        AddRow(qualityCard, "Cabeça:", _numSensitivity, 122, 615);
 
         _chkHeadMouse.Text = "Cabeça move o mouse no modo 360°";
         _chkHeadMouse.Checked = _settings.HeadMouseEnabled;
