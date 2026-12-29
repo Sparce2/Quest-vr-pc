@@ -19,6 +19,8 @@ public sealed class ScreenCapture : IDisposable
 
     public int Quality { get; set; } = 82;
     public bool ShowCursor { get; set; } = true;
+    public double LastCopyMs { get; private set; }
+    public double LastEncodeMs { get; private set; }
 
     public ScreenCapture()
     {
@@ -38,6 +40,7 @@ public sealed class ScreenCapture : IDisposable
             _scaled = new Bitmap(targetWidth, targetHeight, PixelFormat.Format24bppRgb);
         }
 
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         // Copia e redimensiona num passo só (StretchBlt), bem mais rápido
         // que copiar a tela inteira e reduzir depois com GDI+.
         using (var g = Graphics.FromImage(_scaled))
@@ -69,8 +72,11 @@ public sealed class ScreenCapture : IDisposable
             _lastQuality = quality;
         }
 
+        LastCopyMs = watch.Elapsed.TotalMilliseconds;
+        watch.Restart();
         _buffer.SetLength(0);
         _scaled.Save(_buffer, _jpegCodec, _encoderParams);
+        LastEncodeMs = watch.Elapsed.TotalMilliseconds;
         return _buffer.ToArray();
     }
 

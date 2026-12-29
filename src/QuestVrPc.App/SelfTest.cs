@@ -81,6 +81,20 @@ internal static class SelfTest
             await stream.WriteAsync(Protocol.Frame(Protocol.MessageType.Bye, ReadOnlySpan<byte>.Empty), ct);
         }
         server.Stop();
+
+        using var capture = new ScreenCapture();
+        foreach (var (w, h) in new[] { (1280, 720), (1600, 900), (1920, 1080) })
+        {
+            double copy = 0, encode = 0;
+            for (var i = 0; i < 20; i++)
+            {
+                capture.CaptureJpeg(w, h, false);
+                copy += capture.LastCopyMs;
+                encode += capture.LastEncodeMs;
+            }
+            report.AppendLine($"     {w}x{h} (tela {Screen.PrimaryScreen!.Bounds.Width}x{Screen.PrimaryScreen.Bounds.Height}): " +
+                              $"copiar {copy / 20:0.0} ms, JPEG {encode / 20:0.0} ms");
+        }
     }
 
     private static async Task Hello(Stream stream, string device, CancellationToken ct)
